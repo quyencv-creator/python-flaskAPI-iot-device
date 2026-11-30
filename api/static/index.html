@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nhà thông minh mini</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --text:#e2e8f0; --muted:#94a3b8; --on:#22c55e; --off:#475569; --accent:#38bdf8; --warn:#f59e0b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:16px 20px; display:flex; justify-content:space-between; align-items:center; }
+  h1 { font-size:1.25rem; margin:0; }
+  h2 { font-size:1rem; color:var(--muted); margin:24px 20px 8px; font-weight:600; }
+  .grid { display:grid; gap:12px; padding:0 20px; grid-template-columns: repeat(auto-fill, minmax(260px,1fr)); }
+  .card { background:var(--card); border-radius:14px; padding:16px; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .muted { color:var(--muted); font-size:.85rem; }
+  .big { font-size:2rem; font-weight:700; }
+  .badge { font-size:.75rem; padding:2px 8px; border-radius:999px; background:var(--off); }
+  .badge.on { background:var(--on); color:#052e16; }
+  .metrics { display:flex; gap:24px; margin-top:10px; }
+  .switch { position:relative; width:58px; height:32px; border:0; border-radius:999px; background:var(--off); cursor:pointer; transition:.2s; flex-shrink:0; }
+  .switch::after { content:""; position:absolute; top:4px; left:4px; width:24px; height:24px; border-radius:50%; background:#fff; transition:.2s; }
+  .switch.on { background:var(--on); }
+  .switch.on::after { left:30px; }
+  .pending { color:var(--warn); }
+  .chart-wrap { padding:0 20px 30px; }
+  .chart-wrap .card { height:320px; }
+  select { background:var(--card); color:var(--text); border:1px solid var(--off); border-radius:8px; padding:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🏠 Nhà thông minh mini</h1>
+  <span class="muted" id="updated">—</span>
+</header>
+
+<h2>Cảm biến</h2>
+<div class="grid" id="devices"></div>
+
+<h2>Thiết bị điều khiển</h2>
+<div class="grid" id="actuators"></div>
+
+<h2 class="row" style="margin-right:20px">Lịch sử
+  <select id="chartDevice"></select>
+</h2>
+<div class="chart-wrap"><div class="card"><canvas id="chart"></canvas></div></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const icons = { light: "💡", fan: "🌀", relay: "🔌", ac: "❄️" };
+let chart, selected = "";
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+function ago(iso) {
+  if (!iso) return "chưa có";
+  const s = Math.round((Date.now() - new Date(iso)) / 1000);
+  return s < 60 ? `${s}s trước` : `${Math.round(s/60)} phút trước`;
+}
+
+function renderDevices(devs) {
+  $("#devices").innerHTML = devs.map(d => `
+    <div class="card">
+      <div class="row"><strong>${d.name}</strong><span class="badge ${d.online ? "on" : ""}">${d.online ? "online" : "offline"}</span></div>
+      <div class="muted">${d.type.toUpperCase()} · ${d.location || "—"}</div>
+      <div class="metrics">
+        <div><div class="big">${d.latest ? d.latest.temperature.toFixed(1) : "–"}°C</div><div class="muted">Nhiệt độ</div></div>
+        <div><div class="big">${d.latest ? d.latest.humidity.toFixed(0) : "–"}%</div><div class="muted">Độ ẩm</div></div>
+      </div>
+      <div class="muted" style="margin-top:8px">Cập nhật ${ago(d.last_seen)}</div>
+    </div>`).join("") || `<div class="muted">Chưa có thiết bị nào gửi dữ liệu.</div>`;
+
+  const sel = $("#chartDevice");
+  const ids = devs.map(d => d.id);
+  if (sel.options.length !== ids.length) {
+    sel.innerHTML = ids.map(id => `<option>${id}</option>`).join("");
+    if (!selected && ids.length) selected = ids[0];
+    sel.value = selected;
+  }
+}
+
+function renderActuators(acts) {
+  $("#actuators").innerHTML = acts.map(a => `
+    <div class="card row">
+      <div>
+        <div><strong>${icons[a.kind] || "🔌"} ${a.name}</strong></div>
+        <div class="muted">${a.device_id}</div>
+        <div class="muted ${a.pending ? "pending" : ""}">
+          ${a.pending ? "⏳ đang chờ thiết bị…" : (a.reported_state ? "Đang BẬT" : "Đang TẮT")}
+        </div>
+      </div>
+      <button class="switch ${a.desired_state ? "on" : ""}" data-id="${a.id}" data-state="${a.desired_state}" aria-label="Bật/tắt ${a.name}"></button>
+    </div>`).join("") || `<div class="muted">Chưa có thiết bị điều khiển.</div>`;
+}
+
+$("#actuators").addEventListener("click", async e => {
+  const b = e.target.closest(".switch");
+  if (!b) return;
+  const state = b.dataset.state !== "true";
+  b.classList.toggle("on", state);
+  await api(`/api/actuators/${encodeURIComponent(b.dataset.id)}`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ state })
+  });
+  refresh();
+});
+
+$("#chartDevice").addEventListener("change", e => { selected = e.target.value; refreshChart(); });
+
+async function refreshChart() {
+  if (!selected) return;
+  const rows = await api(`/api/readings?device_id=${encodeURIComponent(selected)}&limit=60`);
+  const labels = rows.map(r => new Date(r.created_at).toLocaleTimeString());
+  const data = [
+    { label: "Nhiệt độ (°C)", data: rows.map(r => r.temperature), borderColor: "#f97316", yAxisID: "t", tension: .3, pointRadius: 0 },
+    { label: "Độ ẩm (%)", data: rows.map(r => r.humidity), borderColor: "#38bdf8", yAxisID: "h", tension: .3, pointRadius: 0 },
+  ];
+  if (!chart) {
+    chart = new Chart($("#chart"), {
+      type: "line", data: { labels, datasets: data },
+      options: { animation: false, maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: "#e2e8f0" } } },
+        scales: {
+          x: { ticks: { color: "#94a3b8", maxTicksLimit: 8 } },
+          t: { position: "left", ticks: { color: "#f97316" } },
+          h: { position: "right", ticks: { color: "#38bdf8" }, grid: { drawOnChartArea: false } } } }
+    });
+  } else {
+    chart.data.labels = labels;
+    chart.data.datasets.forEach((ds, i) => ds.data = data[i].data);
+    chart.update();
+  }
+}
+
+async function refresh() {
+  try {
+    const [devs, acts] = await Promise.all([api("/api/devices"), api("/api/actuators")]);
+    renderDevices(devs);
+    renderActuators(acts);
+    await refreshChart();
+    $("#updated").textContent = new Date().toLocaleTimeString();
+  } catch (e) { $("#updated").textContent = "Mất kết nối API"; }
+}
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>

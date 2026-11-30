@@ -1,0 +1,88 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: iot
+      POSTGRES_PASSWORD: iot
+      POSTGRES_DB: iot
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iot"]
+      interval: 3s
+      retries: 20
+
+  mqtt:
+    image: eclipse-mosquitto:2
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mqttdata:/mosquitto/data
+
+  api:
+    build: ./api
+    environment: &backend
+      DATABASE_URL: postgresql+psycopg://iot:iot@db:5432/iot
+      MQTT_HOST: mqtt
+    ports:
+      - "5000:5000"
+    depends_on:
+      db:
+        condition: service_healthy
+      mqtt:
+        condition: service_started
+
+  ingest:
+    build: ./api
+    command: ["python", "-u", "mqtt_ingest.py"]
+    environment: *backend
+    depends_on:
+      db:
+        condition: service_healthy
+      mqtt:
+        condition: service_started
+    restart: unless-stopped
+
+  esp32-livingroom:
+    build: ./simulator
+    environment: &sim
+      MQTT_HOST: mqtt
+      DEVICE_ID: esp32-livingroom
+      DEVICE_TYPE: esp32
+      LOCATION: Phòng khách
+      INTERVAL: 5
+      ACTUATORS: "light:Đèn phòng khách,fan:Quạt"
+      BASE_TEMP: 29
+    depends_on: [mqtt]
+    restart: unless-stopped
+
+  esp32-bedroom:
+    build: ./simulator
+    environment:
+      <<: *sim
+      DEVICE_ID: esp32-bedroom
+      LOCATION: Phòng ngủ
+      ACTUATORS: "light:Đèn ngủ,ac:Điều hoà"
+      BASE_TEMP: 27
+      BASE_HUM: 60
+    depends_on: [mqtt]
+    restart: unless-stopped
+
+  arduino-kitchen:
+    build: ./simulator
+    environment:
+      <<: *sim
+      DEVICE_ID: arduino-kitchen
+      DEVICE_TYPE: arduino
+      LOCATION: Nhà bếp
+      INTERVAL: 8
+      ACTUATORS: "relay:Ổ cắm nồi cơm"
+      BASE_TEMP: 31
+      BASE_HUM: 70
+    depends_on: [mqtt]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  mqttdata:
